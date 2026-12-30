@@ -203,10 +203,17 @@ class BackupService:
 
         for folder_name, label in (
             ("Google Drive", "Google Drive"),
+            ("GoogleDrive", "Google Drive"),
+            ("google-drive", "Google Drive"),
             ("Meu Drive", "Google Drive"),
             ("My Drive", "Google Drive"),
             ("Dropbox", "Dropbox"),
             ("Nextcloud", "Nextcloud"),
+            ("ownCloud", "ownCloud"),
+            ("Insync", "Insync"),
+            ("pCloudDrive", "pCloud"),
+            ("MEGAsync", "MEGA"),
+            ("Sync", "Sync"),
         ):
             candidates.append((label, home / folder_name))
 

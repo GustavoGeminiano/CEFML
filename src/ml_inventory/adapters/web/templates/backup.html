@@ -4,7 +4,7 @@
   <div class="page-header">
     <div>
       <h1 class="page-title">Backup e restauração</h1>
-      <p class="subtitle">Cópias locais automáticas e sincronização opcional para OneDrive ou Google Drive.</p>
+      <p class="subtitle">Cópias locais automáticas e sincronização opcional para OneDrive, Google Drive, Dropbox ou outra pasta sincronizada.</p>
     </div>
     <div class="toolbar-actions">
       <form method="post" action="/backup/executar">
@@ -129,9 +129,36 @@
 </section>
 {% endif %}
 
+<section class="card" id="tabelas-csv">
+  <div class="page-header mb-2">
+    <div>
+      <h2>Tabelas em CSV (planilhas e leitura por IA)</h2>
+      <p class="subtitle mb-0">
+        Todos os dados exibidos no CEFML ficam espelhados em <code>{{ tables_dir }}</code> (com <code>DICIONARIO_IA.md</code>), atualizados automaticamente. Credenciais da API nunca são exportadas.
+      </p>
+    </div>
+    <div class="toolbar-actions inline-form">
+      <form method="post" action="/tabelas/atualizar">
+        <button type="submit" class="btn btn-primary">Atualizar tabelas agora</button>
+      </form>
+      <a href="/tabelas/baixar-zip" class="btn">Baixar todas as tabelas (.zip)</a>
+    </div>
+  </div>
+  <details class="disclosure" id="options-backup-tabelas" data-disclosure>
+    <summary>Baixar arquivos individuais ({{ exported_tables | length }})</summary>
+    <div class="disclosure-body">
+      <div class="inline-form">
+        {% for fname in exported_tables %}
+        <a href="/tabelas/arquivo/{{ fname }}" class="btn btn-sm">{{ fname }}</a>
+        {% endfor %}
+      </div>
+    </div>
+  </details>
+</section>
+
 <div class="grid-2">
   <details class="card disclosure" id="options-backup-1" data-disclosure><summary>Configurar pasta da cópia secundária</summary><div class="disclosure-body">
-    <p class="muted">Informe uma pasta sincronizada (ex.: OneDrive ou Google Drive) para receber uma cópia verificada de cada backup.</p>
+    <p class="muted">Informe uma pasta sincronizada (ex.: OneDrive, Google Drive, Dropbox ou outra pasta sincronizada) para receber uma cópia verificada de cada backup.</p>
     {% if cloud_suggestions %}
     <div class="inline-form mb-2">
       {% for sug in cloud_suggestions %}
@@ -145,7 +172,7 @@
     <form method="post" action="/backup/configurar-secundaria">
       <div class="form-group">
         <label for="pasta_backup">Caminho da pasta secundária</label>
-        <input type="text" id="pasta_backup" name="pasta_backup" value="{{ secondary_dir or '' }}" placeholder="Ex.: C:\Users\…\OneDrive\BackupsEstoque">
+        <input type="text" id="pasta_backup" name="pasta_backup" value="{{ secondary_dir or '' }}" placeholder="{{ 'Ex.: C:\\Users\\…\\OneDrive\\BackupsEstoque' if is_windows else 'Ex.: /home/usuario/Google Drive/Backups-CEML' }}">
       </div>
       <div class="inline-form">
         <button type="submit" class="btn btn-primary">Salvar pasta secundária</button>

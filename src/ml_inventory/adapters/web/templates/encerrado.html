@@ -8,7 +8,11 @@
     </div>
   </div>
   <p class="subtitle mt-2">
+    {% if is_windows %}
     Quando precisar usar novamente, basta abrir o atalho do <strong>ControleEstoqueML.exe</strong>.
+    {% else %}
+    Quando precisar usar novamente, basta abrir o <strong>CEFML</strong> pelo menu de aplicativos ou pelo atalho na Área de Trabalho.
+    {% endif %}
   </p>
 </section>
 {% endblock %}

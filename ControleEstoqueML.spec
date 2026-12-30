@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification for Windows windowed (.exe) build without console window."""
+"""PyInstaller specification for Windows (.exe) and Linux (x86_64) standalone builds."""
 
 import sys
 import tomllib

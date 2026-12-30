@@ -1,4 +1,4 @@
-name: Build Windows Executable
+name: Build Release Binaries (Windows & Linux)
 
 on:
   push:
@@ -18,6 +18,7 @@ jobs:
     outputs:
       signed: ${{ steps.sign-windows.outputs.signed || 'false' }}
       exe_sha256: ${{ steps.verify-integrity.outputs.exe_sha256 }}
+      win_zip_sha256: ${{ steps.package-windows-portable.outputs.win_zip_sha256 }}
     defaults:
       run:
         shell: pwsh
@@ -311,45 +312,276 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Package Windows portable folder (CEFML-windows.zip)
+        id: package-windows-portable
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgRoot = Join-Path $env:RUNNER_TEMP "pkg_windows"
+          $cefmlDir = Join-Path $pkgRoot "CEFML"
+          if (Test-Path -LiteralPath $pkgRoot) {
+            Remove-Item -LiteralPath $pkgRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path (Join-Path $cefmlDir "tabelas") | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $cefmlDir "dados") | Out-Null
+          Copy-Item -LiteralPath "dist\ControleEstoqueML.exe" -Destination (Join-Path $cefmlDir "ControleEstoqueML.exe")
+          Copy-Item -LiteralPath "GUIA_PILOTO_WINDOWS.md" -Destination (Join-Path $cefmlDir "GUIA_PILOTO_WINDOWS.md")
+          "Ao abrir o ControleEstoqueML.exe, os 12 arquivos CSV e o DICIONARIO_IA.md serao gerados automaticamente aqui." | Out-File -FilePath (Join-Path $cefmlDir "tabelas\LEIA-ME.txt") -Encoding utf8
+          "" | Out-File -FilePath (Join-Path $cefmlDir "dados\.gitkeep") -Encoding ascii
+          $zipPath = "dist\CEFML-windows.zip"
+          if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+          Compress-Archive -Path $cefmlDir -DestinationPath $zipPath -CompressionLevel Optimal
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "win_zip_sha256=$zipHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload Windows portable folder artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CEFML-windows-zip
+          path: dist/CEFML-windows.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      linux_sha256: ${{ steps.verify-linux-integrity.outputs.linux_sha256 }}
+      linux_tar_sha256: ${{ steps.package-linux-portable.outputs.linux_tar_sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (dev + build)
+        run: uv sync --frozen --extra dev --extra build
+
+      - name: Run full pytest suite on Linux
+        run: uv run --frozen --extra dev --extra build pytest -v
+
+      - name: Build Linux executable with PyInstaller
+        run: |
+          set -euo pipefail
+          uv run --frozen --extra dev --extra build pyinstaller --noconfirm ControleEstoqueML.spec
+          test -f dist/ControleEstoqueML
+          cp dist/ControleEstoqueML dist/ControleEstoqueML-linux-x86_64
+          chmod 755 dist/ControleEstoqueML-linux-x86_64
+          file dist/ControleEstoqueML-linux-x86_64 | grep -q "ELF 64-bit"
+
+      - name: Smoke test packaged Linux binary (portable folder + desktop integration)
+        run: |
+          set -euo pipefail
+          PORTABLE_APP="$RUNNER_TEMP/smoke_portable/CEFML"
+          SMOKE_HOME="$RUNNER_TEMP/smoke_home"
+          mkdir -p "$PORTABLE_APP" "$SMOKE_HOME/Desktop"
+          cp dist/ControleEstoqueML-linux-x86_64 "$PORTABLE_APP/ControleEstoqueML"
+          chmod 755 "$PORTABLE_APP/ControleEstoqueML"
+          BIN="$PORTABLE_APP/ControleEstoqueML"
+          "$BIN" --no-browser --port 18765 &
+          APP_PID=$!
+          cleanup() {
+            if kill -0 "$APP_PID" 2>/dev/null; then
+              kill -TERM "$APP_PID" 2>/dev/null || true
+              wait "$APP_PID" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          READY=0
+          for _ in $(seq 1 40); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18765/health | grep -q '"controle-estoque-ml"'; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          test "$READY" -eq 1 || { echo "Smoke test failed: /health did not respond in time." >&2; exit 1; }
+
+          test -f "$PORTABLE_APP/dados/inventory.db"
+          test -f "$PORTABLE_APP/tabelas/DICIONARIO_IA.md"
+          test -f "$PORTABLE_APP/tabelas/estoque_atual.csv"
+          test -f "$PORTABLE_APP/tabelas/financeiro_dre_mensal.csv"
+
+          for route in \
+            /estoque \
+            /static/htmx.min.js \
+            /static/ceml-icon.png \
+            /financeiro \
+            /static/quick-import.js \
+            /resumo \
+            /pessoal \
+            /static/help-dialog.js \
+            /backup \
+            /tabelas/baixar-zip \
+            /tabelas/arquivo/estoque_atual.csv \
+            /atualizacoes \
+            /atualizacoes/status
+          do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:18765${route}")"
+            test "$code" -eq 200 || { echo "Smoke test failed: ${route} returned ${code}" >&2; exit 1; }
+          done
+
+          EXPORT_PATH="$RUNNER_TEMP/smoke_portable/estoque.xlsx"
+          curl -fsS --max-time 10 http://127.0.0.1:18765/estoque/exportar.xlsx -o "$EXPORT_PATH"
+          python3 - "$EXPORT_PATH" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "r") as zf:
+              assert "xl/workbook.xml" in zf.namelist(), "Missing xl/workbook.xml in exported XLSX"
+          PY
+
+          "$BIN" --no-browser --port 18765
+
+          HOME="$SMOKE_HOME" XDG_DATA_HOME="$SMOKE_HOME/.local/share" "$BIN" --install-desktop
+          test -x "$SMOKE_HOME/CEFML/ControleEstoqueML"
+          test -d "$SMOKE_HOME/CEFML/tabelas"
+          test -d "$SMOKE_HOME/CEFML/dados"
+          test -L "$SMOKE_HOME/.local/bin/ControleEstoqueML"
+          test -f "$SMOKE_HOME/.local/share/applications/controle-estoque-ml.desktop"
+          test -f "$SMOKE_HOME/.local/share/icons/hicolor/512x512/apps/controle-estoque-ml.png"
+          test -f "$SMOKE_HOME/Desktop/CEFML.desktop"
+
+      - name: Verify and record Linux executable integrity
+        id: verify-linux-integrity
+        run: |
+          set -euo pipefail
+          HASH="$(sha256sum dist/ControleEstoqueML-linux-x86_64 | awk '{print tolower($1)}')"
+          echo "linux_sha256=$HASH" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Linux Executable Integrity"
+            echo ""
+            echo "- **File:** \`dist/ControleEstoqueML-linux-x86_64\`"
+            echo "- **Base runner:** \`ubuntu-22.04\` (glibc 2.35 — Linux Mint 21.x & 22.x)"
+            echo "- **SHA-256:** \`$HASH\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package Linux portable folder (CEFML-linux-x86_64.tar.gz)
+        id: package-linux-portable
+        run: |
+          set -euo pipefail
+          PKG_ROOT="$RUNNER_TEMP/pkg_linux"
+          rm -rf "$PKG_ROOT"
+          mkdir -p "$PKG_ROOT/CEFML/tabelas" "$PKG_ROOT/CEFML/dados"
+          cp dist/ControleEstoqueML-linux-x86_64 "$PKG_ROOT/CEFML/ControleEstoqueML"
+          chmod 755 "$PKG_ROOT/CEFML/ControleEstoqueML"
+          cp GUIA_LINUX_MINT.md "$PKG_ROOT/CEFML/GUIA_LINUX_MINT.md"
+          cp scripts/instalar-linux.sh "$PKG_ROOT/CEFML/instalar-linux.sh"
+          chmod 755 "$PKG_ROOT/CEFML/instalar-linux.sh"
+          printf '%s\n' "Ao abrir o ControleEstoqueML, os 12 arquivos CSV e o DICIONARIO_IA.md serao gerados automaticamente aqui." > "$PKG_ROOT/CEFML/tabelas/LEIA-ME.txt"
+          : > "$PKG_ROOT/CEFML/dados/.gitkeep"
+          tar -czf dist/CEFML-linux-x86_64.tar.gz -C "$PKG_ROOT" CEFML
+          TAR_HASH="$(sha256sum dist/CEFML-linux-x86_64.tar.gz | awk '{print tolower($1)}')"
+          echo "linux_tar_sha256=$TAR_HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ControleEstoqueML-linux-x86_64
+          path: dist/ControleEstoqueML-linux-x86_64
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Linux portable folder artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CEFML-linux-tarball
+          path: dist/CEFML-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
   publish-release:
-    needs: build-windows
+    needs: [build-windows, build-linux]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
+      - name: Checkout repository (installer script)
+        uses: actions/checkout@v4
+
       - name: Download Windows bundle artifact
         uses: actions/download-artifact@v4
         with:
           name: ControleEstoqueML-windows
           path: release-assets
 
-      - name: Verify executable and generate SHA-256 checksum
+      - name: Download Windows portable folder artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: CEFML-windows-zip
+          path: release-assets
+
+      - name: Download Linux bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ControleEstoqueML-linux-x86_64
+          path: release-assets
+
+      - name: Download Linux portable folder artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: CEFML-linux-tarball
+          path: release-assets
+
+      - name: Verify artifacts and generate SHA-256 checksums
         working-directory: release-assets
         env:
-          EXPECTED_SHA256: ${{ needs.build-windows.outputs.exe_sha256 }}
+          EXPECTED_WIN_SHA256: ${{ needs.build-windows.outputs.exe_sha256 }}
+          EXPECTED_WIN_ZIP_SHA256: ${{ needs.build-windows.outputs.win_zip_sha256 }}
+          EXPECTED_LINUX_SHA256: ${{ needs.build-linux.outputs.linux_sha256 }}
+          EXPECTED_LINUX_TAR_SHA256: ${{ needs.build-linux.outputs.linux_tar_sha256 }}
           SIGNED: ${{ needs.build-windows.outputs.signed }}
         run: |
           set -euo pipefail
-          test -f ControleEstoqueML.exe
-          ACTUAL_SHA256="$(sha256sum ControleEstoqueML.exe | awk '{print tolower($1)}')"
-          EXPECTED_LOWER="$(printf '%s' "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')"
-          if [[ ! "$EXPECTED_LOWER" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Invalid or missing expected SHA-256 from build-windows job: '$EXPECTED_SHA256'" >&2
-            exit 1
-          fi
-          if [ "$ACTUAL_SHA256" != "$EXPECTED_LOWER" ]; then
-            echo "SHA-256 mismatch between build-windows ($EXPECTED_LOWER) and downloaded artifact ($ACTUAL_SHA256)." >&2
-            exit 1
-          fi
-          sha256sum ControleEstoqueML.exe > ControleEstoqueML.exe.sha256
+          verify_hash() {
+            local file="$1"
+            local expected="$2"
+            local label="$3"
+            test -f "$file"
+            local actual
+            actual="$(sha256sum "$file" | awk '{print tolower($1)}')"
+            local exp_lower
+            exp_lower="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$exp_lower" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Invalid or missing expected SHA-256 for $label: '$expected'" >&2
+              exit 1
+            fi
+            if [ "$actual" != "$exp_lower" ]; then
+              echo "SHA-256 mismatch for $label: expected $exp_lower, got $actual." >&2
+              exit 1
+            fi
+            sha256sum "$file" > "${file}.sha256"
+            echo "Verified $file ($actual)"
+          }
+
+          chmod 755 ControleEstoqueML-linux-x86_64
+          verify_hash ControleEstoqueML.exe "$EXPECTED_WIN_SHA256" "build-windows exe"
+          verify_hash CEFML-windows.zip "$EXPECTED_WIN_ZIP_SHA256" "build-windows zip"
+          verify_hash ControleEstoqueML-linux-x86_64 "$EXPECTED_LINUX_SHA256" "build-linux binary"
+          verify_hash CEFML-linux-x86_64.tar.gz "$EXPECTED_LINUX_TAR_SHA256" "build-linux tarball"
+
+          cp ../scripts/instalar-linux.sh instalar-linux.sh
+          chmod 755 instalar-linux.sh
+
           {
             echo "### Release Asset Verification"
             echo ""
-            echo "- **File:** \`ControleEstoqueML.exe\`"
-            echo "- **SHA-256 (verified against build-windows):** \`$ACTUAL_SHA256\`"
-            echo "- **Authenticode signed:** \`${SIGNED:-false}\`"
+            echo "- **Windows portable folder:** \`CEFML-windows.zip\`"
+            echo "- **Windows executable (auto-update):** \`ControleEstoqueML.exe\` (Authenticode signed: \`${SIGNED:-false}\`)"
+            echo "- **Linux portable folder:** \`CEFML-linux-x86_64.tar.gz\`"
+            echo "- **Linux executable (auto-update):** \`ControleEstoqueML-linux-x86_64\`"
+            echo "- **Linux installer:** \`instalar-linux.sh\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or update GitHub Release
@@ -357,17 +589,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          ASSETS=(
+            release-assets/CEFML-windows.zip
+            release-assets/CEFML-windows.zip.sha256
+            release-assets/CEFML-linux-x86_64.tar.gz
+            release-assets/CEFML-linux-x86_64.tar.gz.sha256
+            release-assets/ControleEstoqueML.exe
+            release-assets/ControleEstoqueML.exe.sha256
+            release-assets/ControleEstoqueML-linux-x86_64
+            release-assets/ControleEstoqueML-linux-x86_64.sha256
+            release-assets/instalar-linux.sh
+          )
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              release-assets/ControleEstoqueML.exe \
-              release-assets/ControleEstoqueML.exe.sha256 \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" \
-              release-assets/ControleEstoqueML.exe \
-              release-assets/ControleEstoqueML.exe.sha256 \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "CEFML $TAG" \
-              --generate-notes
+            gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --title "CEFML $TAG" --generate-notes
           fi

@@ -47,7 +47,7 @@ from ml_inventory.adapters.spreadsheets.xlsx_reports import parse_xlsx_bytes
 from ml_inventory.adapters.sqlite.connection import connect_sqlite, transaction
 from ml_inventory.adapters.sqlite.migrations import migrate_database
 from ml_inventory.adapters.web.help_content import get_page_help
-from ml_inventory.adapters.web.paths import resolve_web_resource_dir
+from ml_inventory.adapters.web.paths import resolve_tables_dir, resolve_web_resource_dir
 from ml_inventory.adapters.web.report_files import ReportFiles, MAX_FILE_BYTES
 from ml_inventory.adapters.web.view_helpers import (
     build_color_size_matrix,
@@ -58,7 +58,7 @@ from ml_inventory.adapters.web.view_helpers import (
 from ml_inventory.application.batch_status import latest_batch_status
 from ml_inventory.application.backups import BackupService
 from ml_inventory.application.catalog_setup import CatalogGroup, CatalogSetupService
-from ml_inventory.application import finance, ml_finance, personal_finance
+from ml_inventory.application import csv_mirror, finance, ml_finance, personal_finance
 from ml_inventory.application.finance_balance import balance as finance_balance_calc
 from ml_inventory.application.imports import IdenticalReportError, ImportService
 from ml_inventory.application.replenishment import (
@@ -315,6 +315,8 @@ def create_app(
     db_path: str | Path,
     *,
     primary_backup_dir: str | Path | None = None,
+    tables_dir: str | Path | None = None,
+    auto_export_tables: bool | None = None,
     run_startup_tasks: bool = True,
     modo_base: str | ModoBase | None = None,
     ml_http_transport: HttpTransport | None = None,
@@ -327,9 +329,59 @@ def create_app(
         if primary_backup_dir is not None
         else db_path_obj.parent / "backups"
     )
+    tables_dir_obj = resolve_tables_dir(
+        tables_dir,
+        data_dir=db_path_obj.parent,
+        modo=modo_base,
+    )
+    should_auto_export = run_startup_tasks if auto_export_tables is None else bool(auto_export_tables)
     ml_config_path = db_path_obj.parent / "ml_integration.json"
     resource_dir = resolve_web_resource_dir()
     write_lock = asyncio.Lock()
+
+    refresh_state_lock = threading.Lock()
+    refresh_timer_ref: list[threading.Timer | None] = [None]
+    refresh_pending_ref: list[bool] = [False]
+
+    def _run_tables_export_safe() -> None:
+        try:
+            csv_mirror.export_all_csv_tables(
+                db_path_obj,
+                tables_dir_obj,
+                modo_base=(
+                    modo_base.value
+                    if isinstance(modo_base, ModoBase)
+                    else (str(modo_base).upper() if modo_base else None)
+                ),
+            )
+        except Exception:
+            logging.getLogger("ml_inventory.launcher").warning(
+                "Não foi possível atualizar o espelho CSV em %s.",
+                tables_dir_obj,
+                exc_info=True,
+            )
+
+    def _schedule_tables_refresh(delay_seconds: float = 0.8) -> None:
+        if not should_auto_export:
+            return
+        with refresh_state_lock:
+            existing = refresh_timer_ref[0]
+            if existing is not None:
+                existing.cancel()
+            refresh_pending_ref[0] = True
+
+            def _fire() -> None:
+                with refresh_state_lock:
+                    refresh_timer_ref[0] = None
+                    if not refresh_pending_ref[0]:
+                        return
+                    refresh_pending_ref[0] = False
+                _run_tables_export_safe()
+
+            timer = threading.Timer(delay_seconds, _fire)
+            timer.daemon = True
+            refresh_timer_ref[0] = timer
+            timer.start()
 
     def _ml_services() -> tuple[MercadoLivreConfigStore, MercadoLivreClient, MercadoLivreSyncService]:
         store = MercadoLivreConfigStore(ml_config_path)
@@ -375,6 +427,7 @@ def create_app(
                         async with write_lock:
                             try:
                                 await run_in_threadpool(sync_svc.sync_all)
+                                _schedule_tables_refresh()
                             except OSError:
                                 logging.getLogger("ml_inventory.launcher").warning(
                                     "Credenciais do Mercado Livre indisponíveis durante a sincronização automática."
@@ -428,6 +481,8 @@ def create_app(
 
         await run_in_threadpool(_init_cefml_defaults)
         await run_in_threadpool(_recover_sales_finance)
+        if should_auto_export:
+            await run_in_threadpool(_run_tables_export_safe)
         worker = asyncio.create_task(automatic_backups())
         ml_worker = asyncio.create_task(automatic_ml_sync())
         try:
@@ -439,6 +494,17 @@ def create_app(
                 await worker
             with suppress(asyncio.CancelledError):
                 await ml_worker
+            should_flush = False
+            with refresh_state_lock:
+                timer = refresh_timer_ref[0]
+                refresh_timer_ref[0] = None
+                if timer is not None:
+                    timer.cancel()
+                if refresh_pending_ref[0]:
+                    refresh_pending_ref[0] = False
+                    should_flush = True
+            if should_flush:
+                await run_in_threadpool(_run_tables_export_safe)
 
     app = FastAPI(
         title="CEFML — Controle de Estoque e Finanças Mercado Livre", lifespan=lifespan,
@@ -457,6 +523,14 @@ def create_app(
             else:
                 async with write_lock:
                     response = await call_next(request)
+                req_path = request.url.path
+                if (
+                    response.status_code < 400
+                    and req_path != "/encerrar"
+                    and req_path != "/tabelas/atualizar"
+                    and not req_path.startswith("/atualizacoes/")
+                ):
+                    _schedule_tables_refresh()
         else:
             response = await call_next(request)
             if request.url.path.startswith("/static/"):
@@ -500,6 +574,7 @@ def create_app(
 
     app.state.db_path = db_path_obj
     app.state.primary_backup_dir = backup_dir_obj
+    app.state.tables_dir = tables_dir_obj
     app.state.ml_config_path = ml_config_path
     app.state.shutdown_callback = shutdown_callback
     app.state.last_update_check = None
@@ -529,6 +604,12 @@ def create_app(
         "Não foi possível acessar as credenciais do Mercado Livre neste ambiente "
         "(arquivo indisponível ou falha na proteção DPAPI). "
         "As funções locais continuam disponíveis e o arquivo de configuração não foi alterado."
+        if updater_svc._is_windows()
+        else (
+            "Não foi possível acessar as credenciais do Mercado Livre neste ambiente "
+            "(arquivo indisponível, corrompido ou protegido por Windows DPAPI de outro computador). "
+            "As funções locais continuam disponíveis e o arquivo de configuração não foi alterado."
+        )
     )
 
     def _safe_ml_public_status(store: MercadoLivreConfigStore) -> tuple[dict[str, Any], str | None]:
@@ -583,6 +664,8 @@ def create_app(
             "request": request,
             "active_nav": active_nav,
             "app_version": __version__,
+            "is_windows": updater_svc._is_windows(),
+            "platform_info": updater_svc.platform_display_info(),
             "report_slots": report_files.list_slots() if active_nav == "importar" else [],
             "page_title": page_title,
             "page_help": get_page_help(active_nav),
@@ -3633,6 +3716,8 @@ def create_app(
                 "cloud_suggestions": bak.detect_cloud_backup_suggestions(),
                 "backups": bak.list_backups(),
                 "restore_validation": restore_validation,
+                "tables_dir": str(tables_dir_obj),
+                "exported_tables": list(csv_mirror.EXPORTED_TABLE_FILENAMES),
             }
         )
         return templates.TemplateResponse(request, "backup.html", ctx, status_code=status_code)
@@ -3640,6 +3725,56 @@ def create_app(
     @app.get("/backup", response_class=HTMLResponse)
     def backup_page(request: Request) -> HTMLResponse:
         return _render_backup(request)
+
+    @app.post("/tabelas/atualizar")
+    async def tabelas_atualizar() -> Response:
+        try:
+            result = await run_in_threadpool(
+                csv_mirror.export_all_csv_tables,
+                db_path_obj,
+                tables_dir_obj,
+            )
+            return _redirect_with_msg(
+                "/backup",
+                ok=f"Tabelas CSV atualizadas ({len(result.files)} arquivos) em {result.tables_dir}.",
+            )
+        except (InventoryError, OSError, ValueError) as exc:
+            return _redirect_with_msg("/backup", err=f"Falha ao atualizar tabelas CSV: {exc}")
+
+    @app.get("/tabelas/baixar-zip")
+    async def tabelas_baixar_zip() -> Response:
+        zip_bytes = await run_in_threadpool(
+            csv_mirror.build_csv_bundle_zip_bytes,
+            db_path_obj,
+        )
+        stamp = datetime.now(SAO_PAULO_TZ).strftime("%Y%m%d_%H%M")
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="cefml_tabelas_{stamp}.zip"'
+            },
+        )
+
+    @app.get("/tabelas/arquivo/{filename}")
+    async def tabelas_baixar_arquivo(filename: str) -> Response:
+        if filename not in csv_mirror.EXPORTED_TABLE_FILENAMES:
+            return HTMLResponse("Arquivo de tabela não encontrado.", status_code=404)
+        target_path = (tables_dir_obj / filename).resolve()
+        try:
+            target_path.relative_to(tables_dir_obj.resolve())
+        except ValueError:
+            return HTMLResponse("Arquivo de tabela não encontrado.", status_code=404)
+        if not target_path.is_file():
+            await run_in_threadpool(
+                csv_mirror.export_all_csv_tables,
+                db_path_obj,
+                tables_dir_obj,
+            )
+        if not target_path.is_file():
+            return HTMLResponse("Arquivo de tabela não encontrado.", status_code=404)
+        media = "text/markdown; charset=utf-8" if filename.endswith(".md") else "text/csv; charset=utf-8"
+        return FileResponse(path=str(target_path), filename=filename, media_type=media)
 
     @app.post("/backup/configurar-secundaria")
     def backup_configurar_secundaria(
@@ -4000,9 +4135,10 @@ def create_app(
     def _effective_self_update_status() -> tuple[bool, str | None]:
         can_apply, cannot_reason = updater_svc.can_self_update()
         if can_apply and app.state.shutdown_callback is None:
+            local_name = updater_svc.platform_display_info()["local_binary_name"]
             return (
                 False,
-                "Auto-atualização automática indisponível neste modo de execução. Feche o programa e abra novamente pelo ControleEstoqueML.exe.",
+                f"Auto-atualização automática indisponível neste modo de execução. Feche o programa e abra novamente pelo {local_name}.",
             )
         return can_apply, cannot_reason
 
@@ -4081,10 +4217,11 @@ def create_app(
 
         app.state.last_update_check = check
         if check.update_available:
-            if not check.has_windows_assets:
+            if not check.has_current_platform_assets:
+                plat_label = updater_svc.platform_display_info()["label"]
                 return _redirect_with_msg(
                     "/atualizacoes",
-                    warn=f"Nova versão {check.tag_name} encontrada, mas os arquivos do Windows ainda estão sendo publicados. Aguarde alguns minutos e verifique novamente.",
+                    warn=f"Nova versão {check.tag_name} encontrada, mas os arquivos para {plat_label} ainda estão sendo publicados. Aguarde alguns minutos e verifique novamente.",
                 )
             return _redirect_with_msg(
                 "/atualizacoes",
@@ -4142,13 +4279,13 @@ def create_app(
             )
 
         try:
-            new_exe = await run_in_threadpool(updater_svc.download_and_verify_exe, check)
+            new_exe = await run_in_threadpool(updater_svc.download_and_verify_current_platform, check)
         except (updater_svc.UpdateError, OSError) as exc:
             return _redirect_with_msg("/atualizacoes", err=str(exc))
 
         app.state.update_applying = True
         try:
-            updater_svc.schedule_windows_self_update(
+            updater_svc.schedule_self_update(
                 new_exe,
                 log_path=update_log_path,
                 launch_args=sys.argv[1:],
@@ -4183,17 +4320,19 @@ def create_app(
             return _redirect_with_msg("/atualizacoes", err=str(exc))
 
         app.state.last_update_check = check
-        if not check.has_windows_assets:
+        plat_info = updater_svc.platform_display_info()
+        if not check.has_current_platform_assets:
             return _redirect_with_msg(
                 "/atualizacoes",
-                err="Os arquivos do Windows desta versão ainda não estão disponíveis no GitHub.",
+                err=f"Os arquivos para {plat_info['label']} desta versão ainda não estão disponíveis no GitHub.",
             )
 
+        asset_name = plat_info["asset_name"]
         dl_dir = Path(tempfile.mkdtemp(prefix="ceml_dl_"))
-        target_tmp = dl_dir / updater_svc.WINDOWS_EXE_ASSET
+        target_tmp = dl_dir / asset_name
         try:
             verified_path = await run_in_threadpool(
-                updater_svc.download_and_verify_exe,
+                updater_svc.download_and_verify_current_platform,
                 check,
                 target_exe=target_tmp,
             )
@@ -4203,7 +4342,7 @@ def create_app(
 
         return FileResponse(
             path=str(verified_path),
-            filename=updater_svc.WINDOWS_EXE_ASSET,
+            filename=asset_name,
             media_type="application/octet-stream",
             background=BackgroundTask(shutil.rmtree, dl_dir, True),
         )

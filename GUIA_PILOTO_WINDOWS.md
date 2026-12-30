@@ -2,7 +2,7 @@
 
 ## 1. Como baixar e instalar o programa (`.exe`)
 
-1. Entre na sua conta do GitHub e abra a execução mais recente com sinal verde na lista de builds do Windows. [Builds do Windows](https://github.com/GustavoGeminiano/CEML/actions/workflows/windows-build.yml)
+1. Entre na sua conta do GitHub e abra a execução mais recente com sinal verde na lista de builds do Windows. [Builds do Windows](https://github.com/GustavoGeminiano/CEFML/actions/workflows/windows-build.yml)
 2. Role até **Artifacts** e clique em **`ControleEstoqueML-windows`** para baixar o arquivo `.zip`.
 3. No seu computador, clique com o botão direito no arquivo `.zip` baixado e escolha **Extrair tudo...**.
 4. Mova o arquivo **ControleEstoqueML.exe** para uma pasta fixa em **Documentos**, como **CEML**, e dê dois cliques nele. O aplicativo abre no navegador.

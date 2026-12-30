@@ -162,13 +162,13 @@ _HELP_BY_NAV: dict[str, dict[str, Any]] = {
     },
     "backup": {
         "title": "Backup e Restauração",
-        "summary": "Guarda cópias de segurança automáticas e manuais de todo o seu estoque e finanças (inclusive na pasta do OneDrive/nuvem).",
+        "summary": "Guarda cópias de segurança automáticas e manuais de todo o seu estoque e finanças (inclusive na pasta do OneDrive, Google Drive, Dropbox ou outra nuvem).",
         "steps": [
-            "Configure uma pasta secundária (como OneDrive) para ter cópia fora deste computador.",
+            "Configure uma pasta secundária (como OneDrive, Google Drive ou Dropbox) para ter cópia fora deste computador.",
             "Clique em 'Fazer backup agora' sempre antes de mudanças grandes.",
             "Se precisar voltar atrás, escolha um backup da lista e clique em Restaurar.",
         ],
-        "example": "Exemplo: salvando os backups no OneDrive, mesmo se o computador estragar você não perde nenhum dado.",
+        "example": "Exemplo: salvando os backups no OneDrive ou Google Drive, mesmo se o computador estragar você não perde nenhum dado.",
         "tip": "O CEFML também faz backup automático antes de qualquer atualização de versão.",
     },
     "atualizacoes": {
@@ -176,7 +176,7 @@ _HELP_BY_NAV: dict[str, dict[str, Any]] = {
         "summary": "Verifica se existe uma nova versão do CEFML publicada no GitHub e atualiza com backup automático.",
         "steps": [
             "Clique em 'Verificar atualizações agora'.",
-            "Se houver nova versão disponível no Windows, clique em 'Baixar e atualizar agora'.",
+            "Se houver nova versão disponível (Windows ou Linux), clique em 'Baixar e atualizar agora'.",
             "Aguarde alguns segundos sem fechar o navegador até o programa reiniciar.",
         ],
         "example": "Exemplo: sempre que sair uma melhoria nova, você atualiza em um clique sem precisar reinstalar nada.",

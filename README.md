@@ -10,7 +10,7 @@ She sells fitness pants using both her own stock at home and Mercado Livre Fulfi
 - Map multiple Mercado Livre listings/variations (and kits) to the same physical piece of clothing.
 - Track home stock movements separately from Full shipments (in-transit vs. received), customer returns in transit (with one-click arrival confirmation as sellable or damaged, including partial receipts), and Full's official stock snapshots.
 - Import Mercado Livre exported spreadsheets (`Vendas BR` and Full stock reports) without duplicating orders, or sync orders and official Full stock automatically through the Mercado Livre API (OAuth2 + PKCE).
-- Give her a clean, responsive, senior-friendly local web UI (`☰` drawer menu, bulk morning home count, packaged as a Windows executable) with automatic local/cloud-folder backups.
+- Give her a clean, responsive, senior-friendly local web UI (`☰` drawer menu, bulk morning home count, packaged as standalone **Linux Mint** and **Windows** executables) with automatic local/cloud-folder backups and 1-click in-app updates on both systems.
 
 ## Local setup
 
@@ -85,18 +85,51 @@ A quantidade em casa vem da contagem física. O Full usa o `inventory_id` ou, qu
 
 O fluxo foi testado com transporte HTTP simulado. A validação com uma loja real depende de uma conta conectada e das permissões da aplicação no Mercado Livre.
 
-## Gerar o executável no Windows
+## Instalar ou gerar o executável (pasta portável `CEFML/` — Linux Mint e Windows)
 
-No Windows, instale o Python 3.11 ou mais recente e o `uv`. Abra o PowerShell na pasta do projeto e execute:
+Nos pacotes oficiais de release (`CEFML-linux-x86_64.tar.gz` e `CEFML-windows.zip`), tudo fica reunido em uma única pasta visível:
+
+```text
+CEFML/
+├── ControleEstoqueML          (ou ControleEstoqueML.exe no Windows)
+├── tabelas/                   (11 CSVs espelhados + DICIONARIO_IA.md, prontos para LibreOffice/Excel/IA)
+└── dados/                     (inventory.db, backups/ e logs/)
+```
+
+Credenciais da API do Mercado Livre (`ml_integration.json`) nunca são exportadas para `tabelas/`. Use `--exportar-tabelas` para atualizar os CSVs pela linha de comando, ou os botões em **Mais opções → Backup → Tabelas em CSV**.
+
+### Linux Mint (x86_64 — 21.x e 22.x)
+
+Baixe `instalar-linux.sh` da [página de Releases](https://github.com/GustavoGeminiano/CEFML/releases) e rode sem `sudo`:
+
+```bash
+bash instalar-linux.sh
+```
+
+Para gerar localmente a partir do código-fonte:
+
+```bash
+uv sync --extra build
+.venv/bin/pyinstaller --noconfirm ControleEstoqueML.spec
+./dist/ControleEstoqueML --install-desktop
+```
+
+O aplicativo é instalado em `~/CEFML/` (`ControleEstoqueML`, `tabelas/` e `dados/`), com atalho no menu de aplicativos, na Área de Trabalho e link em `~/.local/bin/ControleEstoqueML`. [Guia completo para Linux Mint, pasta portável, CSVs e migração do Windows](./GUIA_LINUX_MINT.md)
+
+### Windows
+
+Baixe `CEFML-windows.zip` na [página de Releases](https://github.com/GustavoGeminiano/CEFML/releases), extraia a pasta `CEFML\` em um local fixo (ex.: `Documentos\CEFML\`) e abra `ControleEstoqueML.exe`.
+
+Para gerar localmente no Windows, instale Python 3.11+ e `uv`, abra o PowerShell na pasta do projeto e execute:
 
 ```powershell
 uv sync --extra build
 .venv\Scripts\pyinstaller.exe --noconfirm ControleEstoqueML.spec
 ```
 
-Abra `dist\ControleEstoqueML.exe`. O aplicativo abre no navegador sem uma janela de terminal. O GitHub Actions também publica o executável após rodar os testes no Windows, com suporte opcional a assinatura Authenticode para releases. [Guia do piloto no Windows](./GUIA_PILOTO_WINDOWS.md) · [Assinatura Authenticode e diagnóstico de bloqueio no Windows](./docs/ASSINATURA_E_DIAGNOSTICO_WINDOWS.md)
+Abra `dist\ControleEstoqueML.exe`. O aplicativo abre no navegador sem uma janela de terminal. O GitHub Actions compila, testa e publica as pastas portáveis (`CEFML-linux-x86_64.tar.gz` e `CEFML-windows.zip`), os executáveis avulsos de auto-atualização (`ControleEstoqueML-linux-x86_64` e `ControleEstoqueML.exe`), todos os `.sha256` e `instalar-linux.sh`, mantendo suporte opcional a assinatura Authenticode no Windows. [Guia do piloto no Windows](./GUIA_PILOTO_WINDOWS.md) · [Assinatura Authenticode e diagnóstico de bloqueio no Windows](./docs/ASSINATURA_E_DIAGNOSTICO_WINDOWS.md)
 
-Os dados ficam em `%LOCALAPPDATA%\ControleEstoqueML`. Se clicar no executável novamente, ele abre o aplicativo no navegador usando a instância que já está rodando. Na tela **Backup**, você pode configurar uma segunda pasta, por exemplo no OneDrive ou no Google Drive, e criar ou restaurar cópias.
+No modo portável (pasta do executável gravável), os dados ficam em `CEFML\dados\` e os CSVs em `CEFML\tabelas\`. Caso o executável seja aberto em uma pasta somente leitura, o fallback continua sendo `%LOCALAPPDATA%\ControleEstoqueML` (Windows) ou `~/.local/share/ControleEstoqueML` (Linux). Se clicar no executável novamente, ele abre o aplicativo no navegador usando a instância que já está rodando. Na tela **Backup**, você pode configurar uma segunda pasta na nuvem (OneDrive, Google Drive, Dropbox etc.), criar/restaurar cópias e baixar as tabelas CSV em `.zip`.
 
 ## Current status
 
@@ -137,11 +170,11 @@ $processo = Start-Process -FilePath $exe -ArgumentList $argumentos -Wait -PassTh
 $processo.ExitCode
 ```
 
-No **Linux**, use o comando instalado no ambiente Python do projeto.
+No **Linux**, use o binário instalado em `~/.local/bin/ControleEstoqueML` (ou o comando `controle-estoque-web` no ambiente Python do projeto).
 
 ```bash
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ControleEstoqueML/inventory.db"
-controle-estoque-web --db "$db" --importar-lote \
+~/.local/bin/ControleEstoqueML --db "$db" --importar-lote \
   "$HOME/Downloads/Vendas BR.xlsx" "$HOME/Downloads/Estoque Geral Full.xlsx"
 codigo=$?
 printf 'Código de saída: %s\n' "$codigo"

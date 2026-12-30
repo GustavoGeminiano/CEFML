@@ -93,7 +93,7 @@ Os nomes de assets (`ControleEstoqueML.exe` e `ControleEstoqueML.exe.sha256`) pe
 
 ## 3. Como conferir integridade e assinatura localmente (Windows)
 
-Se o arquivo baixado ainda estiver acessível (sem bloqueio/quarentena), confirme a origem oficial (`https://github.com/GustavoGeminiano/CEML/releases`) e rode no PowerShell, na pasta onde está o arquivo:
+Se o arquivo baixado ainda estiver acessível (sem bloqueio/quarentena), confirme a origem oficial (`https://github.com/GustavoGeminiano/CEFML/releases`) e rode no PowerShell, na pasta onde está o arquivo:
 
 ```powershell
 # 1. Calcular o SHA-256 local e comparar com ControleEstoqueML.exe.sha256 da release
@@ -182,7 +182,7 @@ Passos no portal oficial:
    - Nome exato da detecção (`ThreatName`), se disponível.
    - Hash `SHA-256` oficial da release (lembrando que integridade não garante segurança sozinha).
    - Versão do Microsoft Defender / definições.
-   - Breve explicação de que se trata de um aplicativo desktop local empacotado com PyInstaller a partir do repositório público `https://github.com/GustavoGeminiano/CEML` via GitHub Actions, deixando explícito caso exista incerteza quanto à detecção.
+   - Breve explicação de que se trata de um aplicativo desktop local empacotado com PyInstaller a partir do repositório público `https://github.com/GustavoGeminiano/CEFML` via GitHub Actions, deixando explícito caso exista incerteza quanto à detecção.
 7. Guarde o **Submission ID** exibido após o envio para acompanhar o veredito e eventuais atualizações de definições.
 
 ---

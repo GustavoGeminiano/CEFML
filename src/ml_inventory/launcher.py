@@ -7,8 +7,10 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -23,8 +25,19 @@ from typing import Callable, Sequence
 import uvicorn
 
 from ml_inventory.adapters.web.app import create_app
+from ml_inventory.adapters.web.desktop_linux import (
+    build_clean_desktop_env,
+    install_linux_desktop_integration,
+    uninstall_linux_desktop_integration,
+)
 from ml_inventory.application.updater import cleanup_old_executable
-from ml_inventory.adapters.web.paths import normalize_modo_base, resolve_data_dir, resolve_db_path
+from ml_inventory.adapters.web.paths import (
+    normalize_modo_base,
+    resolve_data_dir,
+    resolve_db_path,
+    resolve_tables_dir,
+)
+from ml_inventory.application import csv_mirror
 from ml_inventory.application.report_batch import run_report_batch
 from ml_inventory.domain.enums import AbrangenciaLoteFull, ModoBase
 
@@ -167,12 +180,34 @@ def _bind_local_socket(host: str, port: int) -> socket.socket:
     return sock
 
 
+def _open_browser_url(url: str) -> bool:
+    """Open ``url`` in the default browser with clean desktop env on Linux."""
+    if sys.platform == "win32" or os.name == "nt":
+        return bool(webbrowser.open(url))
+    xdg_open = shutil.which("xdg-open")
+    if xdg_open:
+        try:
+            subprocess.Popen(
+                [xdg_open, url],
+                env=build_clean_desktop_env(),
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            pass
+    return bool(webbrowser.open(url))
+
+
 def launch_app(
     *,
     host: str = DEFAULT_HOST,
     port: int | None = None,
     data_dir: str | Path | None = None,
     db_path: str | Path | None = None,
+    tables_dir: str | Path | None = None,
     modo: str | ModoBase | None = None,
     open_browser: bool = True,
     browser_opener: Callable[[str], object] | None = None,
@@ -199,12 +234,15 @@ def launch_app(
     resolved_db = resolve_db_path(
         db_path, explicit_data_dir=resolved_data_dir, modo=effective_modo
     )
+    resolved_tables_dir = resolve_tables_dir(
+        tables_dir, data_dir=resolved_data_dir, modo=effective_modo
+    )
     canonical_db = os.path.normcase(str(resolved_db.resolve()))
     instance_id = hashlib.sha256(f"{effective_modo.value}:{canonical_db}".encode()).hexdigest()
     primary_backup_dir = resolved_data_dir / "backups"
 
     logger = _configure_file_logging(resolved_data_dir)
-    opener_fn = browser_opener or webbrowser.open
+    opener_fn = browser_opener or _open_browser_url
 
     lock = SingleInstanceFileLock(resolved_data_dir / "app.lock")
     acquired = lock.acquire()
@@ -287,6 +325,7 @@ def launch_app(
         app = create_app(
             resolved_db,
             primary_backup_dir=primary_backup_dir,
+            tables_dir=resolved_tables_dir,
             run_startup_tasks=True,
             modo_base=effective_modo,
             shutdown_callback=_request_shutdown,
@@ -399,6 +438,31 @@ def _show_fatal_error(message: str) -> None:
             pass
     if sys.stderr is not None:
         print(f"Erro: {message}", file=sys.stderr)
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        title = "CEFML — Controle de Estoque ML"
+        env = build_clean_desktop_env()
+        candidates: list[tuple[str, list[str], float]] = [
+            ("zenity", ["--error", f"--title={title}", f"--text={message}", "--width=420"], 15.0),
+            ("kdialog", ["--title", title, "--error", message], 15.0),
+            ("notify-send", ["-u", "critical", title, message], 5.0),
+        ]
+        for binary, args, timeout in candidates:
+            resolved = shutil.which(binary)
+            if not resolved:
+                continue
+            try:
+                subprocess.run(
+                    [resolved, *args],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=timeout,
+                    check=False,
+                )
+                return
+            except (OSError, subprocess.SubprocessError):
+                continue
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -409,8 +473,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--host", default=DEFAULT_HOST, help="Host local (padrão: 127.0.0.1).")
     parser.add_argument("--port", type=int, help="Porta local (padrão: 8765 real, 8766 piloto).")
-    parser.add_argument("--data-dir", help="Pasta de dados (substitui padrão do sistema/env).")
+    parser.add_argument("--data-dir", help="Pasta de dados (substitui padrão portável/sistema/env).")
     parser.add_argument("--db", help="Caminho explícito do banco SQLite.")
+    parser.add_argument("--tabelas-dir", help="Pasta para espelho em CSV e DICIONARIO_IA.md.")
+    parser.add_argument(
+        "--exportar-tabelas",
+        action="store_true",
+        help="Exportar todas as tabelas CSV para a pasta 'tabelas/' e encerrar.",
+    )
     parser.add_argument(
         "--modo",
         choices=["real", "piloto"],
@@ -438,6 +508,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--triagem-full", metavar="ARQUIVO",
         help="Aplicar a triagem Full na mesma transação do lote.",
     )
+    parser.add_argument(
+        "--install-desktop",
+        action="store_true",
+        help="Instalar atalho no menu de aplicativos e na Área de Trabalho (Linux).",
+    )
+    parser.add_argument(
+        "--no-desktop-shortcut",
+        action="store_true",
+        help="Com --install-desktop, criar apenas o atalho no menu de aplicativos.",
+    )
+    parser.add_argument(
+        "--uninstall-desktop",
+        action="store_true",
+        help="Remover atalhos e ícone do Linux preservando o banco de dados.",
+    )
     raw_args = sys.argv[1:] if argv is None else argv
     try:
         args = parser.parse_args(raw_args)
@@ -446,19 +531,83 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         raise
 
+    if args.install_desktop and args.uninstall_desktop:
+        if sys.stderr is not None:
+            print("Use apenas --install-desktop ou --uninstall-desktop por vez.", file=sys.stderr)
+        return 1
+
+    if (args.install_desktop or args.uninstall_desktop) and args.importar_lote is not None:
+        if sys.stderr is not None:
+            print("As opções de atalho desktop não podem ser combinadas com --importar-lote.", file=sys.stderr)
+        return 1
+
+    if args.install_desktop:
+        try:
+            result = install_linux_desktop_integration(
+                create_desktop_shortcut=not args.no_desktop_shortcut,
+            )
+        except Exception as exc:
+            if sys.stderr is not None:
+                print(f"Falha ao instalar integração desktop: {exc}", file=sys.stderr)
+            return 1
+        if sys.stdout is not None:
+            print(f"Atalho no menu instalado: {result.desktop_entry_path}")
+            if result.binary_path is not None:
+                print(f"Executável instalado: {result.binary_path}")
+            if result.desktop_shortcut_path is not None:
+                print(f"Atalho na Área de Trabalho criado: {result.desktop_shortcut_path}")
+        return 0
+
+    if args.uninstall_desktop:
+        try:
+            removed = uninstall_linux_desktop_integration()
+        except Exception as exc:
+            if sys.stderr is not None:
+                print(f"Falha ao remover integração desktop: {exc}", file=sys.stderr)
+            return 1
+        if sys.stdout is not None:
+            if removed:
+                print(f"Removidos {len(removed)} arquivo(s) de atalho/ícone. Seus dados foram preservados.")
+            else:
+                print("Nenhum atalho Linux encontrado para remover.")
+        return 0
+
     chosen_mode = "piloto" if args.piloto else args.modo
+
+    if args.exportar_tabelas:
+        try:
+            mode = normalize_modo_base(chosen_mode or os.environ.get("CONTROLE_ESTOQUE_MODO"))
+            data_dir = resolve_data_dir(args.data_dir, modo=mode)
+            target_db = resolve_db_path(args.db, explicit_data_dir=data_dir, modo=mode)
+            target_tables = resolve_tables_dir(args.tabelas_dir, data_dir=data_dir, modo=mode)
+            res = csv_mirror.export_all_csv_tables(target_db, target_tables, modo_base=mode.value)
+        except Exception as exc:
+            if sys.stderr is not None:
+                print(f"Falha ao exportar tabelas CSV: {exc}", file=sys.stderr)
+            return 1
+        if sys.stdout is not None:
+            print(f"Exportadas {len(res.files)} tabelas em: {res.tables_dir}")
+        return 0
 
     if args.importar_lote is not None:
         try:
             mode = normalize_modo_base(chosen_mode or os.environ.get("CONTROLE_ESTOQUE_MODO"))
             data_dir = resolve_data_dir(args.data_dir, modo=mode)
+            target_db = resolve_db_path(args.db, explicit_data_dir=data_dir, modo=mode)
             result = run_report_batch(
-                resolve_db_path(args.db, explicit_data_dir=data_dir, modo=mode),
+                target_db,
                 args.importar_lote,
                 abrangencia=AbrangenciaLoteFull(args.abrangencia_full or "completo"),
                 referencia_em=args.referencia_full,
                 triagem_path=args.triagem_full,
             )
+            if result.exit_code in (0, 2):
+                try:
+                    target_tables = resolve_tables_dir(args.tabelas_dir, data_dir=data_dir, modo=mode)
+                    csv_mirror.export_all_csv_tables(target_db, target_tables, modo_base=mode.value)
+                except Exception as csv_exc:
+                    if sys.stderr is not None:
+                        print(f"Aviso: falha ao atualizar tabelas CSV: {csv_exc}", file=sys.stderr)
         except Exception as exc:
             if sys.stderr is not None:
                 print(f"Falha na execução do lote: {exc}", file=sys.stderr)
@@ -478,6 +627,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             port=args.port,
             data_dir=args.data_dir,
             db_path=args.db,
+            tables_dir=args.tabelas_dir,
             modo=chosen_mode,
             open_browser=not args.no_browser,
             block=True,
