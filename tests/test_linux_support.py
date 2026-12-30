@@ -54,6 +54,7 @@ def test_build_clean_desktop_env_restores_ld_library_path(monkeypatch: pytest.Mo
     assert "LD_LIBRARY_PATH" not in cleaned_empty
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux desktop integration test")
 def test_install_and_uninstall_linux_desktop_integration(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     desktop_dir = fake_home / "Área de Trabalho"

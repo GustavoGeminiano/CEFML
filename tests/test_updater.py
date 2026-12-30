@@ -1032,7 +1032,8 @@ def test_download_and_verify_linux_binary_and_redirects(tmp_path: Path) -> None:
     )
     assert new_path == tmp_path / "ControleEstoqueML.new"
     assert new_path.read_bytes() == elf_bytes
-    assert (stat.S_IMODE(new_path.stat().st_mode) & 0o755) == 0o755
+    if sys.platform != "win32":
+        assert (stat.S_IMODE(new_path.stat().st_mode) & 0o755) == 0o755
     new_path.unlink()
 
     # Reject Windows MZ binary when downloading Linux asset
